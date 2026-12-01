@@ -121,11 +121,37 @@ function App() {
           return stillDirty;
         },
 
+        // Excalidraw sizes its canvas backing stores from devicePixelRatio as
+        // it renders, and never watches that value. When it changes, the
+        // canvases keep the old scale, so Excalidraw clears only part of the
+        // surface and the previous frame shows through underneath. Re-measuring
+        // is the only thing that clears it.
+        refresh() {
+          api.refresh();
+          return true;
+        },
+
         setTheme(next) {
           setTheme(next === "dark" ? THEME.DARK : THEME.LIGHT);
           return true;
         },
       };
+
+      // A media query is the only way a page hears about a scale change, and
+      // it has to be re-armed each time because it matches one exact ratio.
+      let pixelRatioQuery = null;
+      const onPixelRatioChange = () => {
+        api.refresh();
+        watchPixelRatio();
+      };
+      const watchPixelRatio = () => {
+        pixelRatioQuery?.removeEventListener("change", onPixelRatioChange);
+        pixelRatioQuery = window.matchMedia(
+          `(resolution: ${window.devicePixelRatio}dppx)`,
+        );
+        pixelRatioQuery.addEventListener("change", onPixelRatioChange);
+      };
+      watchPixelRatio();
 
       native({ type: "ready" });
     },

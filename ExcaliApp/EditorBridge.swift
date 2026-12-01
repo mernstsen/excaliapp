@@ -18,6 +18,9 @@ final class EditorBridge {
         case failed(String)
     }
 
+    /// AppKit reports a display change before WebKit has necessarily caught
+    /// up, and one plug event produces a burst of notifications.
+    private static let displaySettleDelay: TimeInterval = 0.4
     private static let quietPeriod: TimeInterval = 1.5
     private static let ceiling: TimeInterval = 10
     private static let messageName = "excaliapp"
@@ -36,6 +39,10 @@ final class EditorBridge {
     private var firstEditAt: Date?
     private var autosave: Task<Void, Never>?
     private var saveChain: Task<Void, Never>?
+    /// Held so the observers outlive this call; the bridge lives as long as
+    /// the process, so they are never torn down.
+    private var displayObservers: [NSObjectProtocol] = []
+    private var displayRefresh: Task<Void, Never>?
 
     init() {
         let configuration = WKWebViewConfiguration()
@@ -55,7 +62,45 @@ final class EditorBridge {
         #endif
 
         proxy.bridge = self
+        observeDisplayChanges()
         webView.load(URLRequest(url: WebBundleSchemeHandler.entryPoint))
+    }
+
+    // MARK: - Displays
+
+    /// Plugging a display in or out can leave the canvas rendering at a scale
+    /// that no longer matches the screen, which paints new strokes over the
+    /// remains of the old frame. The canvas only recovers when something makes
+    /// it re-measure, which is what the web bridge's refresh() does.
+    private func observeDisplayChanges() {
+        let handler: (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleCanvasRefresh() }
+        }
+        displayObservers = [
+            NSApplication.didChangeScreenParametersNotification,
+            NSWindow.didChangeBackingPropertiesNotification,
+        ].map {
+            NotificationCenter.default.addObserver(
+                forName: $0, object: nil, queue: .main, using: handler
+            )
+        }
+    }
+
+    private func scheduleCanvasRefresh() {
+        displayRefresh?.cancel()
+        displayRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.displaySettleDelay))
+            guard !Task.isCancelled else { return }
+            await self?.refreshCanvas()
+        }
+    }
+
+    private func refreshCanvas() async {
+        guard isReady else { return }
+        _ = try? await webView.callAsyncJavaScript(
+            "window.excaliApp.refresh()",
+            contentWorld: .page
+        )
     }
 
     // MARK: - Documents
